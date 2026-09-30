@@ -1,45 +1,19 @@
-# #02 カメラで物体検出ピッキング
+# #02 Camera-based picking
 
-#01 ではキューブの位置を**座標で教えて**いました。#02 では **トップダウンの RGB-D カメラで赤いキューブを見つけて**、その世界座標を推定してからつかみに行きます。
+**English** | [日本語](README.ja.md)
 
-ロボットを動かす土台（Jacobian IK・状態機械・往復ループ）は **#01 と同一**です。変わったのは「キューブの位置をどこから得るか」だけ。
+In #01 the cube position was **given as coordinates**. In #02 a **top-down RGB-D camera
+(one that captures colour and distance at the same time) finds the red cube**, estimates its
+position, and the robot then goes to grasp it.
 
-## 検出のしくみ（色 → 3D）
+The machinery that moves the robot (Jacobian IK, state machine, back-and-forth loop) is the
+same as in #01. The main change is *where the cube position comes from*. In addition, a
+**retreat phase** that moves straight up after releasing has been added, making 8 phases
+(so the fingers do not knock the cube right after letting go).
 
-機械学習も OpenCV も使わず、numpy だけで完結します。
+## How to run
 
-1. **撮る** … ワークスペースの真上に置いた自前カメラで RGB 画像と深度画像を取得
-2. **赤を抜く** … `R が高く G・B が低い` ピクセルをマスクして、重心 (u, v) を中央値で求める
-3. **深度を読む** … 重心まわりの深度 d を中央値で取る（ノイズに強い）
-4. **逆投影する** … `(u, v, d)` を自前のピンホールモデルで世界座標へ変換
-
-> 4 の逆投影は外部ヘルパに頼らず自分で計算しています（`CubeDetector.detect`）。
-> カメラ座標での光線方向を作り、深度 d を掛けてからカメラの世界姿勢で回す、それだけ：
->
-> ```
-> x_c = (u - cx)/fx * d      # 右方向(+X)
-> y_c = -(v - cy)/fx * d     # 上方向(+Y)。画像の v は下向きなので符号反転
-> z_c = -d                   # 前方は -Z（USDカメラ規約）
-> world = cam_pos + R @ [x_c, y_c, z_c]
-> ```
->
-> `fx = focal_length × 幅 / horizontal_aperture`（ピクセル単位の焦点距離）。
-> 縦横のピクセルを正方にそろえるため、縦アパーチャを解像度比で設定しているのがポイント
-> （やらないと Y 方向だけ倍率がずれて、拾う位置が縦にずれます）。
-
-## #01 からの差分
-
-| 項目 | #01 | #02 |
-|---|---|---|
-| キューブ位置 | 真値を直接読む | **カメラで検出** |
-| 追加要素 | — | `CameraConfig` / `CubeDetector` / 観測ステージ |
-| IK・フェーズ | \<同じ\> | \<同じ\> |
-
-各サイクルの頭に **観測ステージ** を挟み、アームを一旦ホーム姿勢へ戻して視界を確保してから検出します。検出に失敗した場合（オクルージョン等）は、**既知座標へフォールバック**して停止せずに動き続けます。
-
-## 実行方法
-
-USD の準備は [`../assets/README.md`](../assets/README.md) を参照。リポジトリのルートから実行します。
+See [`../assets/README.md`](../assets/README.md) to prepare the USD. Run from the repository root:
 
 ```powershell
 # Windows (PowerShell)
@@ -47,22 +21,62 @@ C:\isaacsim\python.bat ".\02_camera_picking\camera_picking.py"
 ```
 ```bash
 # Linux
-/home/dev/isaacsim/python.sh "./02_camera_picking/camera_picking.py"
+~/isaacsim/python.sh "./02_camera_picking/camera_picking.py"
 ```
 
-## 調整ポイント
+## How detection works (colour → 3D position)
 
-| 設定（`CameraConfig`） | 意味 |
+It uses only numpy — no machine learning, no OpenCV.
+
+1. **Capture** — a camera above the workspace captures an RGB image and a depth image (distance to each pixel)
+2. **Extract red** — collect pixels where `R is high and G, B are low`, and take their centre (u, v) as the median
+3. **Read depth** — take the median depth d around the centre (robust to noise)
+4. **Back-project** — convert the image point `(u, v, d)` to world coordinates with a pinhole camera model
+
+> Step 4 is computed by hand rather than with an external helper (`CubeDetector.detect`).
+> Build the ray direction as seen from the camera, multiply by depth d, then rotate by the
+> camera's world pose:
+>
+> ```
+> x_c = (u - cx)/fx * d      # right (+X)
+> y_c = -(v - cy)/fx * d     # up (+Y); image v points down, so the sign is flipped
+> z_c = -d                   # forward is -Z (USD camera convention)
+> world = cam_pos + R @ [x_c, y_c, z_c]
+> ```
+>
+> `fx = focal_length × image width / horizontal_aperture` (focal length in pixels).
+> The important detail is setting the vertical aperture from the resolution ratio so that
+> pixels are square (otherwise only the Y scale is off, and the grasp position shifts vertically).
+
+## Changes from #01
+
+| Item | #01 | #02 |
+|---|---|---|
+| Cube position | Read the ground truth from the simulator | **Detected by the camera** |
+| New parts | — | `CameraConfig` / `CubeDetector` / observe stage |
+| Phases | 7 phases | **8 phases (retreat added at the end)** |
+| IK | \<same\> | \<same\> |
+
+Each cycle starts with an **observe stage**: the arm returns to its home pose to clear the
+camera's view, and then detection runs. If detection fails (for example when the arm hides the
+cube), it **falls back to the known coordinates** and keeps running instead of stopping.
+
+## Tuning
+
+| Setting (`CameraConfig`) | Meaning |
 |---|---|
-| `position` | 見下ろしカメラの設置位置（ワークスペースの真上） |
-| `resolution` | 解像度。上げると小さいキューブも検出しやすい |
-| `red_min` / `red_dominance` | 赤とみなす条件。`R>red_min` かつ `R` が `G,B` より `red_dominance` 以上大きいこと（照明に強い相対判定） |
-| `min_pixels` | これ未満のマスクは「検出なし」とみなす |
+| `position` | Where the top-down camera is mounted (directly above the workspace) |
+| `resolution` | Image resolution. Higher makes small cubes easier to detect |
+| `red_min` / `red_dominance` | What counts as red: `R > red_min` and `R` exceeds both `G` and `B` by at least `red_dominance` (a relative test that is less sensitive to lighting) |
+| `min_pixels` | Fewer red pixels than this is treated as "not detected" |
+| `debug` | `True` logs intermediate results (pixel count, centre, world position) |
 
-### つまずきポイント
+### Troubleshooting
 
-- **検出されない** → `debug: True` のログの「最赤画素 RGB」を確認。R が G,B より十分大きくなければ `red_dominance` を下げる。全体的に暗いなら `red_min` を下げる。`min_pixels` や `resolution` も調整。
-- **位置がズレる（別の場所を拾う）** → `debug` ログの `world=(...)` が実際のキューブ座標と合うか確認。合わない場合はカメラの向き（既定は真下＝単位クォータニオン）と `focal_length` / `horizontal_aperture` を確認。縦だけズレるなら縦アパーチャ（正方ピクセル化）が効いていない可能性。
-- **2周目以降で未検出になりがち** → アームがキューブを隠している可能性。観測ステージの `observe_frames` を増やすか、カメラ位置を見直す。
+- **Nothing is detected** → with `debug: True`, check `reddest px RGB=(...)` in the log (the RGB of the reddest pixel in the image). If R is not clearly larger than G and B, lower `red_dominance`. If the whole image is dark, lower `red_min`. Also adjust `min_pixels` or `resolution`.
+- **The position is off (it grasps the wrong spot)** → check whether `world=(...)` in the `debug` log matches the actual cube position. If not, check the camera orientation (default: straight down = identity quaternion) and `focal_length` / `horizontal_aperture`. If only the vertical direction is off, the vertical-aperture (square pixel) setting may not be taking effect.
+- **Detection often fails from the second cycle on** → the arm may be hiding the cube. Increase the observe-stage length `ControlConfig.observe_frames`, or reconsider the camera position.
 
-> ⚠️ **カメラ API について**：本サンプルは `isaacsim.sensors.camera.Camera` を使っています。お使いの Isaac Sim のビルドで API 名やメソッドが異なる場合は、`CubeDetector.setup / initialize / detect` の3か所を調整してください（ここに検出処理は隔離してあります）。
+> ⚠️ **About the camera API**: this sample uses `isaacsim.sensors.camera.Camera`. If the API names or methods differ in your Isaac Sim version, adjust the three places `CubeDetector.setup / initialize / detect` (all detection code is kept there).
+
+[Previous: #01](../01_simple_picking/README.md) | [Next: #03 Multi-object picking](../03_multi_picking/README.md) | [Back to the series](../README.md)

@@ -1,72 +1,89 @@
-# #01 かんたんピッキング
+# #01 Simple picking
 
-固定座標に置いた赤いキューブを、ロボットがつかんで別の場所へ置く動作を **往復し続ける** デモです。カメラも機械学習も使わず、**逆運動学（IK）と状態機械だけ** で実装しています。
+**English** | [日本語](README.ja.md)
 
-- **ロボット**：FANUC CRX-20iA/L（協働ロボットアーム）
-- **グリッパー**：Robotiq 2F-85（2本指）
-- **前提**：キューブの位置は既知（座標で与える）
+A demo in which the robot grasps a red cube at a known position, places it somewhere else,
+and **keeps going back and forth**. It uses no camera and no machine learning — **only
+inverse kinematics (IK) and a state machine**.
 
-## 7つのフェーズ
+- **Robot**: FANUC CRX-20iA/L (collaborative robot arm)
+- **Gripper**: Robotiq 2F-85 (two-finger)
+- **Assumption**: the cube position is known (given as coordinates)
 
-| # | フェーズ | やること | グリッパー |
+## How to run
+
+Prepare the [shared USD](../assets/README.md) first, then run from the repository root:
+
+```powershell
+# Windows (PowerShell)
+C:\isaacsim\python.bat ".\01_simple_picking\simple_picking.py"
+```
+```bash
+# Linux
+~/isaacsim/python.sh "./01_simple_picking/simple_picking.py"
+```
+
+Replace `C:\isaacsim` / `~/isaacsim` with your Isaac Sim install location.
+
+## Seven phases
+
+| # | Phase | What happens | Gripper |
 |---|---|---|---|
-| 0 | 上空へ移動 | キューブの真上へ | 開 |
-| 1 | 下降して接近 | つかむ高さまで降りる | 開 |
-| 2 | 把持 | その場で指を閉じる | 閉じる |
-| 3 | 持ち上げ | 真上へ持ち上げる | 閉 |
-| 4 | 搬送 | 置き場所の上空へ運ぶ | 閉 |
-| 5 | 下降して設置 | 保持したまま降ろす | 閉 |
-| 6 | 離す | その場で指を開く | 開 |
+| 0 | Move above | Go directly above the cube | Open |
+| 1 | Descend | Lower to grasp height | Open |
+| 2 | Grasp | Close the fingers in place | Closing |
+| 3 | Lift | Lift straight up | Closed |
+| 4 | Carry | Move above the place position | Closed |
+| 5 | Place down | Lower while still holding | Closed |
+| 6 | Release | Open the fingers in place | Open |
 
-完了後は拾い先／置き先を入れ替えて先頭フェーズへ戻り、A地点⇄B地点を往復します。
+After the last phase, the pick and place positions are swapped and it returns to phase 0,
+shuttling between point A and point B.
 
-## しくみ
+## How it works
 
-**状態機械（ステートマシン）** … `SimplePickPlace` が「今どのフェーズか」を管理し、目標に到達（または一定時間経過）で次へ進みます。「下降」と「離す」を別フェーズに分けているのがポイントで、**降ろしきってから離す**ことでキューブの落下を防いでいます。
+**State machine** — `SimplePickPlace` tracks which phase is active and moves to the next one
+when the target is reached or a time limit passes. The key detail is that "place down" and
+"release" are separate phases: **lowering fully before letting go** keeps the cube from
+being dropped.
 
-**逆運動学（IK）** … `JacobianIK` が **ヤコビアン＋減衰最小二乗法（DLS）** で1ステップずつ解きます。
+**Inverse kinematics (IK)** — computing joint angles from a desired end-effector pose.
+`JacobianIK` solves it one step at a time with the **Jacobian and damped least squares (DLS)**:
 
-1. 現在の手先位置・姿勢から目標との誤差（位置3＋姿勢3）を作る
-2. ヤコビアン J（関節速度→手先速度の対応表）を取得する
-3. `dq = Jᵀ (J Jᵀ + λ²I)⁻¹ e` で「誤差を減らす関節変化」を逆算する
-4. 動きすぎないよう上限でクリップして関節目標に送る
+1. Compute the error e between the current and target end-effector pose (3 position + 3 orientation)
+2. Get the Jacobian J (how each joint's motion moves the end effector)
+3. Compute the joint change that reduces the error: `dq = Jᵀ (J Jᵀ + λ²I)⁻¹ e`
+4. Clip it to a limit so it does not move too far, and send it as the joint target
 
-`λ²I`（ダンピング項）を足すことで、特異点近傍でも計算が発散せず安定して動きます。
+The damping term `λ²I` keeps the computation from blowing up near singularities (poses such
+as a fully stretched arm, where the solution becomes unstable), so the motion stays stable.
 
-## 設定を変えて遊ぶ
+## Things to try
 
-パラメータは種類ごとに `dataclass` へまとめてあります（`simple_picking.py` 上部）。まずは以下が分かりやすいです。
+Parameters are grouped into `dataclass`es by category (top of `simple_picking.py`). These are
+a good place to start:
 
 ```python
 @dataclass(frozen=True)
 class SceneConfig:
     cube_size: float = 0.06
-    cube_position   = np.array([0.72, 0.0, 0.03])   # つかむ場所
-    place_position  = np.array([0.50, 0.32, 0.03])  # 置く場所
-    above_height: float = 0.30                      # 上空へ逃がす高さ
+    cube_position   = np.array([0.72, 0.0, 0.03])   # where to pick
+    place_position  = np.array([0.50, 0.32, 0.03])  # where to place
+    above_height: float = 0.30                      # height used when moving above
 ```
 
-| 設定 | 意味 |
+| Setting | Meaning |
 |---|---|
-| `SceneConfig.cube_position` / `place_position` | つかむ場所・置く場所 |
-| `ControlConfig.loop` | `False` で1サイクル実行して停止 |
-| `ControlConfig.setpoint_speed` | 追従点を進める速さ（小さいほどなめらか） |
-| `IKConfig.max_joint_delta` | 1ステップの関節変化上限（小さいほど穏やか） |
+| `SceneConfig.cube_position` / `place_position` | Pick and place positions |
+| `ControlConfig.loop` | `False` stops after one pick-and-place (one cycle) |
+| `ControlConfig.setpoint_speed` | How fast the end-effector target advances (smaller is smoother) |
+| `IKConfig.max_joint_delta` | Max joint change per step (smaller is gentler) |
 
-## つまずきポイント
+## Troubleshooting
 
-- 腕が目標に届かない → `above_height` を下げる／`cube_position` をロボットに近づける
-- つかむ前に落とす → フェーズ5と6が分かれているか確認
-- 動きがカクつく → `setpoint_speed` を小さく
-- 急に暴れる → `max_joint_delta` を小さく
+- The arm cannot reach the target → lower `above_height` / move `cube_position` closer to the robot
+- The cube is dropped before placing → check that phase 5 (place down) and 6 (release) are separate
+- Motion is jerky → reduce `setpoint_speed`
+- The arm suddenly thrashes → reduce `max_joint_delta`
 
-
-## 実行方法
-
-[共通USDの準備](../assets/README.md)を済ませ、リポジトリのルートで実行します。
-
-```powershell
-C:\isaacsim\python.bat ".\01_simple_picking\simple_picking.py"
-```
-
-[シリーズ一覧へ戻る](../README.md)
+[Next: #02 Camera picking](../02_camera_picking/README.md) | [Back to the series](../README.md)

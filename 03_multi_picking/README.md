@@ -1,105 +1,25 @@
-# #03 複数ワークの順次ピッキング
+# #03 Sequential multi-object picking
 
-#02 は赤いキューブ **1個** をカメラで見つけて拾いました。#03 では **複数個をまとめて見つけ**、**1つずつ順番に**（＝順次）ピック＆プレースして、バラバラに置かれたワークを一列のスロットへ並べ替えます。
+**English** | [日本語](README.ja.md)
 
-ロボットを動かす土台（Jacobian IK・8フェーズの状態機械）は **#01・#02 と同一**です。増えたのは次の3つ。
+#02 found **one** red cube with the camera and moved it. #03 **finds several objects at once**
+and picks and places them **one at a time** (sequentially), rearranging scattered objects into
+a single row.
 
-| 追加要素 | 何をするか |
+The machinery that moves the robot (Jacobian IK and the 8-phase state machine including
+retreat) is **the same as #02**. Three things are new:
+
+| New part | What it does |
 |---|---|
-| **ブロブ分割** | 赤マスクを連結成分に分けて、ワーク1個ずつの重心を取る |
-| **タスクキュー** | 検出した全ワークを処理順に並べ、1個終わったら次の1個へ |
-| **標準アセットのワーク** | 自作キューブをやめ、Isaac Sim 標準アセットを参照する |
+| **Blob splitting** | Splits the red region into connected clumps (blobs) and finds the centre of each object |
+| **Task queue** | Puts every detected object in processing order and moves on to the next one when one is done |
+| **Standard-asset objects** | Replaces the hand-made cube with a standard Isaac Sim asset |
 
-## ワーク：Isaac Sim の標準アセット
+## How to run
 
-#01・#02 は `UsdGeom.Cube` で赤いキューブを自作していました。#03 では **YCB の赤いスポンジブロック**（`/Isaac/Props/YCB/Axis_Aligned/061_foam_brick.usd`）を参照します。
-
-| 項目 | 実測値 |
-|---|---|
-| サイズ | 77.9 × 51.2 × 52.6 mm（短辺 51.2 mm を 2F-85 の 85 mm 開きでつかむ） |
-| 原点 | 中心（＝接地させる Z は高さの半分 0.0263 m） |
-| 上面の色 | RGB 約 (130, 55, 52) / redness 約 75 → **#02 のしきい値のまま検出できる** |
-| 物理 | **何も付いていない**（RigidBody も Collider も無い） |
-
-物理が付いていないのがハマりどころです。参照しただけでは「見えるだけの飾り」なので、コード側で
-
-```python
-for descendant in Usd.PrimRange(prim):        # アセット内の全メッシュに
-    if descendant.IsA(UsdGeom.Mesh):
-        UsdPhysics.CollisionAPI.Apply(descendant)                 # 衝突形状
-        UsdPhysics.MeshCollisionAPI.Apply(descendant) \
-            .CreateApproximationAttr(UsdPhysics.Tokens.convexHull)  # 凸包で近似
-UsdPhysics.RigidBodyAPI.Apply(prim)           # 剛体（落ちる・つかめる）
-UsdPhysics.MassAPI.Apply(prim).CreateMassAttr(scene.work_mass)     # 質量
-```
-
-を自分で与えます（`MultiPickPlace._create_works`）。付け忘れると、つかんでも手をすり抜けます。
-
-> ⚠️ **アセットは実行時にダウンロードされます。** `get_assets_root_path()` が返すサーバー（既定はクラウド）へアクセスできないと起動できません。オフラインで動かす場合は Isaac のローカルアセットパックを入れるか、`SceneConfig.work_asset` を手元の USD に差し替えてください。到達できない場合は分かりやすいエラーで停止します。
->
-> 別のアセットに差し替えるときは、**上から見た面が赤いか**を必ず確認してください。実測では `Blocks/basic_block`（白・47 mm 角）、`Blocks/nvidia_cube`（緑・65 mm 角）、`Rubiks_Cube/rubiks_cube`（面ごとに色が違う）はいずれも赤検出に向きませんでした。赤以外を使いたい場合は `CameraConfig` のしきい値（`red_min` / `red_dominance`）を、その色用の判定に書き換える必要があります。
-
-## 全体の流れ
-
-```
-サイクル頭 : ホーム姿勢へ戻して視界を確保 → 全ワークを検出 → 処理順に並べてキューへ
-  ワーク 1 : 上空→下降→把持→持上→搬送→設置→解放→退避（8フェーズ）
-  ワーク 2 : 同じ8フェーズ（★検出はやり直さない＝キューの次を処理するだけ）
-  ワーク 3 : 同じ8フェーズ
-全ワーク完了: ワーク側とスロット側を入れ替えて次サイクル（loop=True のとき）
-```
-
-検出は**サイクルの頭で1回だけ**です。腕が動いた後に撮り直すと、すでに並べ終えたキューブも「未処理のワーク」として見えてしまうため、**最初に全部数えてキューに固定する**方が素直で安定します。
-
-## ブロブ分割のしくみ（マスク → 個体）
-
-赤マスク自体は #02 と同じしきい値処理です（`R が高く、G・B より突出している`）。違いは、そのマスクを **ワーク1個ずつに切り分ける** ところ。OpenCV も scipy も使わず、numpy だけで完結させます（`label_blobs`）。
-
-1. マスク内の全画素に「自分だけのユニークな番号」を配る
-2. **4近傍の最大値を取り込む**、を変化がなくなるまで繰り返す
-3. つながった画素はその塊で最大の番号に染まる → **1つの塊 = 1つのラベル**
-
-```python
-padded[1:-1, 1:-1] = labels                  # 外周を -1 で囲う（境界の場合分けを消す）
-neighbor_max = np.maximum.reduce([
-    padded[:-2, 1:-1], padded[2:, 1:-1],     # 上・下
-    padded[1:-1, :-2], padded[1:-1, 2:],     # 左・右
-])
-updated = np.where(mask, np.maximum(labels, neighbor_max), -1)
-```
-
-番号は1回の反復で1画素ずつ広がるので、**反復回数はブロブの直径ぶん**。全画面で回すと無駄なので、赤画素を囲む矩形だけに切り出してから回します（矩形の外は全部背景なので、切り出しても連結関係は変わりません）。
-
-ラベルが付いたら、ブロブごとに重心 `(u, v)` と深度 `d` を中央値で求め、#02 と同じ自前ピンホールモデルで世界座標へ逆投影します。小さすぎる塊（`min_pixels` 未満）はノイズとして捨て、残りを**大きい順**に `max_blobs` 個まで採用します。
-
-## 処理順の決め方
-
-「複数あるとき、どれから手を付けるか」はロボットの見せ場です。`ControlConfig.pick_order` で切り替えられます。
-
-| 値 | 順序 |
-|---|---|
-| `"near"`（既定） | ロボット基準に近い順。手前から片付けるので腕の動きが小さい |
-| `"far"` | 遠い順 |
-| `"y"` | Y座標の昇順。見た目で追いやすい |
-| その他 | 検出順（ブロブの大きい順）そのまま |
-
-i 番目に拾ったワークは i 番目のスロットへ置きます（ワークは同一形状なので、どれがどこへ行くかは気にしません）。
-
-## #02 からの差分
-
-| 項目 | #02 | #03 |
-|---|---|---|
-| ワーク | 自作の赤いキューブ1個 | **Isaac 標準アセット（YCB スポンジブロック）を複数個（既定3個）** |
-| 検出 | 赤マスクの重心1点 | **連結成分ごとの重心リスト** |
-| 進行 | 8フェーズ →（往復） | **8フェーズ × キュー →（往復）** |
-| 置き先 | 1点 | **一列のスロット（`slot_origin` + `slot_pitch` × i）** |
-| IK・フェーズ定義 | \<同じ\> | \<同じ\> |
-
-検出に失敗した場合（オクルージョン等）は #02 と同じく **既知の配置へフォールバック** して停止しません。検出数が置き先の数より多い場合は、置き先の数で頭打ちにします。
-
-## 実行方法
-
-ロボット USD の準備は [`../assets/README.md`](../assets/README.md) を参照。ワークの USD は Isaac Sim の標準アセットなので用意不要ですが、**実行時にアセットサーバーへのアクセスが必要**です。リポジトリのルートから実行します。
+See [`../assets/README.md`](../assets/README.md) to prepare the robot USD. The object USD is a
+standard Isaac Sim asset, so there is nothing to prepare, but **a connection to the asset server
+is required at run time**. Run from the repository root:
 
 ```powershell
 # Windows (PowerShell)
@@ -107,32 +27,134 @@ C:\isaacsim\python.bat ".\03_multi_picking\multi_picking.py"
 ```
 ```bash
 # Linux
-/home/dev/isaacsim/python.sh "./03_multi_picking/multi_picking.py"
+~/isaacsim/python.sh "./03_multi_picking/multi_picking.py"
 ```
 
-## 調整ポイント
+## Objects: a standard Isaac Sim asset
 
-| 設定 | 意味 |
+#01 and #02 built a red cube with `UsdGeom.Cube`. #03 loads the **red foam brick from the YCB
+dataset** (`/Isaac/Props/YCB/Axis_Aligned/061_foam_brick.usd`).
+
+| Item | Measured |
 |---|---|
-| `SceneConfig.work_positions` | ワークの初期位置。**要素を増やせばワークも自動で増えます**（スロットも同数作られます）。Z は「アセット高さの半分」＝接地する高さ |
-| `SceneConfig.slot_origin` / `slot_pitch` | 並べ直す先の起点と間隔 |
-| `SceneConfig.work_asset` | ワークに使う標準アセットのパス。差し替える場合は `work_height` と各位置の Z、上面の色も合わせて確認 |
-| `SceneConfig.work_mass` | ワークの質量（アセットに付いていないので自分で与える） |
-| `ControlConfig.pick_order` | 処理順（`near` / `far` / `y` / その他） |
-| `ControlConfig.loop` | `False` で全ワークを並べ終えたら停止 |
-| `CameraConfig.position` | 見下ろしカメラの位置。**ワークとスロットの両方が画角に入る**ように置く |
-| `CameraConfig.min_pixels` | これ未満のブロブはノイズとして捨てる |
-| `CameraConfig.max_blobs` | 採用するブロブ数の上限（大きい順） |
+| Size | 77.9 × 51.2 × 52.6 mm (the 51.2 mm short side is grasped by the 2F-85, which opens up to 85 mm) |
+| Origin | Centre (Z when resting on the floor is half the height, 0.0263 m) |
+| Top-face colour | RGB about (130, 55, 52) / redness about 75 → **detected with #02's thresholds unchanged** |
+| Physics | **None** (no RigidBody, no Collider) |
 
-### つまずきポイント
+Watch out for the missing physics. Loaded as-is, the asset is just a visual decoration, so the
+code adds physics itself (`MultiPickPlace._create_works`). Without it, the object slips through
+the fingers even when grasped.
 
-- **ワークが2個しか検出されない** → `debug: True` のログで `blob: px=...` の行数を確認。画角外に出ていないか（カメラを高くする／`position` を配置の中心へ）、ワーク同士が接触して1つの塊に見えていないか（`work_positions` を離す。既定は 0.14 m 以上離しています）、`min_pixels` が大きすぎないか。
-- **2個が1個として検出される** → 隣接して塊がつながっています。配置を離すか、`resolution` を上げて隙間を解像させる。しきい値処理の性質上、**接触したワークは分離できません**（分離したいなら距離変換＋watershed などが必要）。
-- **並べたワークを拾い直してしまう** → 検出はサイクル頭の1回だけの設計です。途中で再検出を挟むなら、既に置いたスロット周辺を検出対象から除外する処理も必要になります。
-- **つかんでもすり抜ける／落ちない** → アセットに RigidBody・Collider を付け忘れていないか（標準アセットは物理が付いていないものが多い）。`_create_works` の凸包近似も確認。
-- **アセットが読み込めず起動しない** → `get_assets_root_path()` がサーバーに到達できていません。ネットワークを確認するか、ローカルアセットパックを入れる、`work_asset` を手元の USD に差し替える。
-- **ワークを増やしたら届かない／暴れる** → `work_positions` / `slot_*` を robot に近づける、`above_height` を下げる、`IKConfig.max_joint_delta` を小さくする。
-- **検出に時間がかかる** → `label_blobs` は反復回数がブロブ直径に比例します（既定の配置で 1 回あたり 0.2 秒ほど）。サイクル頭の1回だけなので通常は問題になりませんが、気になるなら `resolution` を下げる。
-- **ログが1行も出ない** → Isaac Sim（Kit）が先に root ロガーへハンドラを付けるため、`logging.basicConfig` は既存ハンドラを見て**何もしません**。さらに Kit 側は INFO を表示しないので `log.info` が消えます。#03 では自分のロガーに直接ハンドラを付け、`log.propagate = False` で Kit へ流さないようにしています（ファイル冒頭）。
+```python
+for descendant in Usd.PrimRange(prim):        # every mesh in the asset
+    if descendant.IsA(UsdGeom.Mesh):
+        UsdPhysics.CollisionAPI.Apply(descendant)                 # collision shape
+        UsdPhysics.MeshCollisionAPI.Apply(descendant) \
+            .CreateApproximationAttr(UsdPhysics.Tokens.convexHull)  # convex-hull approximation
+UsdPhysics.RigidBodyAPI.Apply(prim)           # rigid body (falls, can be grasped)
+UsdPhysics.MassAPI.Apply(prim).CreateMassAttr(scene.work_mass)     # mass
+```
 
-> ⚠️ **カメラ API について**：本サンプルは `isaacsim.sensors.camera.Camera` を使っています。お使いの Isaac Sim のビルドで API 名やメソッドが異なる場合は、`WorkDetector.setup / initialize / detect` の3か所を調整してください（ここに検出処理は隔離してあります）。
+> ⚠️ **The asset is downloaded at run time.** If the server returned by `get_assets_root_path()` (cloud by default) is unreachable, the sample cannot start. To run offline, install Isaac's local asset pack or point `SceneConfig.work_asset` at a local USD. If the server cannot be reached, it stops with an error message that explains why.
+>
+> When switching to another asset, always check that **the face seen from above is red**. In testing, `Blocks/basic_block` (white, 47 mm), `Blocks/nvidia_cube` (green, 65 mm) and `Rubiks_Cube/rubiks_cube` (a different colour per face) were all unsuitable for red detection. To use another colour, rewrite the `CameraConfig` thresholds (`red_min` / `red_dominance`) for that colour.
+
+## Overall flow
+
+```
+Cycle start   : return home to clear the view → detect all objects → sort into the queue
+  Object 1    : above→descend→grasp→lift→carry→place→release→retreat (8 phases)
+  Object 2    : same 8 phases (★ no re-detection; just take the next item in the queue)
+  Object 3    : same 8 phases
+All done      : swap the object side and slot side, start the next cycle (when loop=True)
+```
+
+Detection runs **only once, at the start of each cycle**. Capturing again after the arm has
+moved would make already-placed objects look like unprocessed ones, so **counting everything up
+front and fixing it in the queue** is simpler and more stable.
+
+## How blob splitting works (red region → one object each)
+
+Selecting red pixels is the same as in #02 (`R is high and stands out from G and B`). The
+difference is **cutting the selected region into one piece per object**. It uses only numpy —
+no OpenCV, no scipy (`label_blobs`).
+
+1. Give every red pixel its own unique number
+2. Repeatedly **take the maximum number among the up/down/left/right neighbours** until nothing changes
+3. Connected pixels end up with the largest number in their clump → **one clump = one label**
+
+```python
+padded[1:-1, 1:-1] = labels                  # surround with -1 (removes edge special cases)
+neighbor_max = np.maximum.reduce([
+    padded[:-2, 1:-1], padded[2:, 1:-1],     # up, down
+    padded[1:-1, :-2], padded[1:-1, 2:],     # left, right
+])
+updated = np.where(mask, np.maximum(labels, neighbor_max), -1)
+```
+
+A number spreads only one pixel per iteration, so **the iteration count is roughly the blob
+diameter**. Running over the whole image would be wasteful, so only the rectangle enclosing the
+red pixels is cropped and processed (everything outside it is background, so cropping does not
+change connectivity).
+
+Once labelled, each blob's centre `(u, v)` and depth `d` are taken as medians and converted to
+world coordinates with the same pinhole model as #02. Clumps that are too small (below
+`min_pixels`) are discarded as noise, and the rest are used **largest first**, up to `max_blobs`.
+
+## Choosing the order
+
+Which object to handle first is set by `ControlConfig.pick_order`.
+
+| Value | Order |
+|---|---|
+| `"near"` (default) | Closest to the robot first. Clearing from the front keeps arm motion small |
+| `"far"` | Farthest first |
+| `"y"` | Ascending Y. Easy to follow visually |
+| anything else | Detection order (largest blob first) |
+
+The i-th object picked goes to the i-th slot (place position). All objects have the same shape,
+so which one goes where does not matter.
+
+## Changes from #02
+
+| Item | #02 | #03 |
+|---|---|---|
+| Objects | One hand-made red cube | **Several standard Isaac assets (YCB foam brick), 3 by default** |
+| Detection | One centre of the red region | **A list of centres, one per blob** |
+| Progress | 8 phases → (back and forth) | **8 phases × queue → (back and forth)** |
+| Place positions | One point | **A row of slots (`slot_origin` + `slot_pitch` × i)** |
+| IK and phase definitions | \<same\> | \<same\> |
+
+If detection fails (for example when the arm hides objects), it **falls back to the known
+layout** as in #02 and keeps running. If more objects are detected than there are slots, the
+count is capped at the number of slots.
+
+## Tuning
+
+| Setting | Meaning |
+|---|---|
+| `SceneConfig.work_positions` | Initial object positions. **Adding entries adds objects automatically** (and the same number of slots). Z is half the asset height (resting on the floor) |
+| `SceneConfig.slot_origin` / `slot_pitch` | Start point and spacing of the row to rearrange into |
+| `SceneConfig.work_asset` | Path of the standard asset used for the objects. When changing it, also check `work_height`, each position's Z and the top-face colour |
+| `SceneConfig.work_mass` | Object mass (the asset has none, so the code sets it) |
+| `ControlConfig.pick_order` | Processing order (`near` / `far` / `y` / other) |
+| `ControlConfig.loop` | `False` stops once every object has been placed |
+| `CameraConfig.position` | Top-down camera position. Place it so **both objects and slots are in view** |
+| `CameraConfig.min_pixels` | Blobs smaller than this are discarded as noise |
+| `CameraConfig.max_blobs` | Maximum number of blobs used (largest first) |
+
+### Troubleshooting
+
+- **Only two objects are detected** → with `debug: True`, count the `blob: px=...` lines in the log. Check whether an object is outside the camera's view (raise the camera / move `position` to the centre of the layout), whether objects are touching and seen as one clump (spread `work_positions`; the default spacing is at least 0.14 m), and whether `min_pixels` is too large.
+- **Two objects are detected as one** → the regions of neighbouring objects are connected. Spread them out, or raise `resolution` so the gap is visible. This method **cannot separate objects that are touching** (that needs something like a distance transform + watershed).
+- **It picks up already-placed objects again** → by design, detection runs only once at the start of each cycle. If you add re-detection mid-cycle, you also need to exclude the area around filled slots.
+- **Objects slip through / do not fall** → check that RigidBody and Collider were added to the asset (many standard assets have no physics). Also check the convex-hull approximation in `_create_works`.
+- **It does not start because the asset cannot be loaded** → `get_assets_root_path()` cannot reach the server. Check the network, install the local asset pack, or point `work_asset` at a local USD.
+- **After adding objects, the arm cannot reach / thrashes** → move `work_positions` / `slot_*` closer to the robot, lower `above_height`, or reduce `IKConfig.max_joint_delta`.
+- **Detection is slow** → the number of `label_blobs` iterations is proportional to blob diameter (about 0.2 s per run with the default layout). It runs only once per cycle, so this is normally fine; if it bothers you, lower `resolution`.
+- **No log output at all** → Isaac Sim (Kit) attaches a handler to the root logger first, so `logging.basicConfig` does nothing. Kit also hides INFO level, so `log.info` disappears. #03 attaches a handler directly to its own logger and sets `log.propagate = False` so messages do not flow into Kit (top of the file).
+
+> ⚠️ **About the camera API**: this sample uses `isaacsim.sensors.camera.Camera`. If the API names or methods differ in your Isaac Sim version, adjust the three places `WorkDetector.setup / initialize / detect` (all detection code is kept there).
+
+[Previous: #02](../02_camera_picking/README.md) | [Next: #04 PPO robot control](../04_rl_control/README.md) | [Back to the series](../README.md)

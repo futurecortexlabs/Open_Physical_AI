@@ -1,33 +1,39 @@
-# 公開結果
+# Published results
 
-公開版では、最終結果と比較に必要な代表データだけを残しています。
+**English** | [日本語](README.ja.md)
 
-note用トップ画像：[note_cover_1280x670.jpg](note_cover_1280x670.jpg)（成功動画の4.7秒地点から抽出）
+Only the final results and the representative data needed for comparison are kept in the public version.
 
-## 指示位置対応モデル
+Cover image for the note article: [note_cover_1280x670.jpg](note_cover_1280x670.jpg) (frame taken at 4.7 s of the success video)
 
-- [工程別・指示別評価](multigoal_final_stages.md)
-- [機械可読JSON](multigoal_final_stages.json)
-- モデル：`../models/ppo_multigoal_final.pt`
-- SHA-256：`9d5646780f2865b0e535c9b410d07b477cb4c09b856271e74a8cb6e21e171049`
-- 評価：seed 7245〜7248、16指示、合計1,024試行
-- 全工程と完了後2秒維持：**224/1,024（21.88%）**
+## Instructed-goal model (latest)
 
-このモデルの成功動画はまだ保存していません。
+- [Per-stage and per-instruction evaluation (Japanese)](multigoal_final_stages.md)
+- [Machine-readable JSON](multigoal_final_stages.json)
+- Model: `../models/ppo_multigoal_final.pt`
+- SHA-256: `9d5646780f2865b0e535c9b410d07b477cb4c09b856271e74a8cb6e21e171049`
+- Evaluation: seeds 7245–7248, 16 instructions, 1,024 trials in total
+- All stages + 2 s hold after completion: **224/1,024 (21.88%)**
 
-## 最も成功率が高かったPPO動画
+No success video has been saved for this model yet.
 
-[近距離ピック＆プレース動画](near_best.mp4)
+## Video of the best-scoring PPO
 
-- モデル：`../models/ppo_near_best.pt`
-- 固定近距離条件：**250/256（97.66%）**
-- [近距離の工程別評価](near_best_stages.md) / [JSON](near_best_stages.json)
-- [最大開始難易度での比較](near_best_full_stages.md) / [JSON](near_best_full_stages.json)
-- 録画対象は結果確認前に固定したseed 909・env 0
-- 配置後も同じPPOを60ステップ動かし、2秒維持まで成功
+[Near-range pick-and-place video](near_best.mp4)
 
-97.66%は固定近距離条件だけの値です。同じモデルは最大開始難易度で0/256であり、全方向5〜30cmにも対応しません。
+- Model: `../models/ppo_near_best.pt`
+- Fixed near-range position only: **250/256 (97.66%)**
+- [Near-range per-stage evaluation](near_best_stages.md) / [JSON](near_best_stages.json)
+- [Comparison with maximum start-pose randomisation](near_best_full_stages.md) / [JSON](near_best_full_stages.json)
+- The recorded trial (seed 909, environment 0) was fixed before looking at results (not cherry-picked)
+- After placing, the same PPO keeps running for 60 steps and succeeds through the 2 s hold
 
-## 成功条件
+97.66% applies only to the fixed near-range condition. The same model scores 0/256 with maximum
+start-pose randomisation and does not support the 5–30 cm all-direction instructions.
 
-全工程成功には、持ち上げ履歴、目標誤差3.5cm未満、低速、開放、9cm以上の退避を10ステップ連続で要求します。最終成功は、さらに同じPPO方策で60ステップ以上条件を維持した試行です。
+## Success conditions
+
+A full-task success requires the following to hold for 10 consecutive steps: the cube has been
+lifted, the goal error is under 3.5 cm, motion is slow, the gripper is open, and the gripper has
+retreated at least 9 cm. The final success additionally requires the same PPO policy to keep these
+conditions for at least 60 more steps.

@@ -30,4 +30,4 @@ PPOは全工程で手先の移動量と指の開閉を決めます。低レベ�
 
 右・左5/10/20/30cm、奥・手前10/20/30cm、斜め2種類の16ケースです。`run_ppo_command.py`は単一指示の実行、`validate_ppo.py`は全ケース・複数seedの評価に使用します。
 
-実行例と現在の結果は[#04 README](../README.md)と[最終学習レポート](training_report.md)を参照してください。
+実行例と現在の結果は[#04 README](../README.ja.md)と[最終学習レポート](training_report.md)を参照してください。

@@ -1,32 +1,39 @@
-# 共通USDアセットの準備
+# Preparing the shared USD asset
 
-[シリーズ一覧](../README.md)へ戻る。
+**English** | [日本語](README.ja.md) | [Back to the series](../README.md)
 
-各サンプルは、FANUC CRX-20iA/L、Robotiq 2F-85、RealSense D455を配置したカスタムUSDシーンを読み込みます。USD本体はリポジトリに同梱せず、`.gitignore`で除外しています。
+Every sample loads a custom USD scene that combines a FANUC CRX-20iA/L (robot), a Robotiq 2F-85
+(gripper) and a RealSense D455 (camera). The USD itself is not included in the repository and is
+excluded by `.gitignore`.
 
-自分が利用できるモデルを各提供元から用意し、参照先も解決できる状態にしてください。組み合わせに使った元モデルの配布場所や、再配布の可否を本リポジトリが保証するものではありません。
+Obtain models you are entitled to use from each provider, and make sure every reference inside the
+USD can be resolved. This repository makes no guarantee about where the original models can be
+obtained or whether they may be redistributed.
 
-## 配置するファイル
+## File to place
 
 ```text
 assets/crx20ia_l+Robotiq_2F_85_edit+rsd455.usd
 ```
 
-これは#01〜#04に共通の既定ファイル名です。名前を合わせただけでは動きません。Prim階層・関節・ドライブ設定を、各スクリプトの設定と合わせる必要があります。
+This is the default file name shared by #01–#04. Matching the name alone is not enough, though:
+the prim (USD element) hierarchy, joints and drive settings must match each script's settings.
 
-USDには別のUSDへのreferenceやpayloadが含まれる場合があります。ルートファイルだけをコピーしても、参照するモデル・マテリアル・テクスチャが無ければ再現できません。参照先がクラウドなら通信環境、ローカルならそのファイル一式が必要です。
+A USD may reference other USD files as references or payloads. Copying only the root file will not
+reproduce the scene if the referenced models, materials or textures are missing. Cloud references
+need a network connection; local references need the whole set of files.
 
-## #04で使用するシーン構成
+## Scene layout used by #04
 
-| 項目 | コードの前提 |
+| Item | What the code assumes |
 |---|---|
-| ロボットPrim | `/World/crx20ia_l` |
-| 手先フレーム | 下記の `grip_frame_path` |
-| グリッパーの制御関節 | `finger_joint` |
-| アームDOF | 6。取得したDOF配列の先頭6個をアームとして使用 |
-| 関節制御 | 位置目標へ追従するドライブ設定 |
-| 座標と寸法 | コード側はメートル・Z上方向を想定 |
-| 初期姿勢 | USDから読み込んだ姿勢をリセット基準に使用 |
+| Robot prim | `/World/crx20ia_l` |
+| End-effector frame | `grip_frame_path` below |
+| Gripper joint | `finger_joint` |
+| Arm DOF | 6. The first six entries of the DOF array are treated as the arm |
+| Joint control | Drives that track position targets |
+| Units and axes | Metres, Z up |
+| Initial pose | The pose stored in the USD is used as the reset reference |
 
 ```python
 grip_frame_path = (
@@ -35,34 +42,46 @@ grip_frame_path = (
 )
 ```
 
-学習用IK教師は、この手先フレームの親に当たるグリッパー基部の絶対パスを、Articulationのリンク一覧から探します。教師のJacobian行インデックスには固定ベースの構成を想定しています。別ロボットや異なる関節順では、本体の調整と再検証が必要です。
+The training IK looks up the gripper base (the parent of this frame) by absolute path in the link
+list of the Articulation (the jointed robot). The Jacobian row layout assumes a fixed-base robot.
+A different robot or joint order requires code changes and re-validation.
 
-カメラ関連のPrimや設定は回ごとに異なります。#02・#03は、それぞれのREADMEと設定クラスも確認してください。#04ではカメラ画像を方策の入力に使いません。
+Camera prims and settings differ between parts. For #02 and #03, also check their READMEs and
+config classes. #04 does not use camera images as policy input.
 
-## 準備の確認項目
+## Checklist
 
-- ロボットがArticulationとして認識され、期待する関節・リンクを取得できる。
-- 手先の位置・向きが正しく取得できる。
-- アーム関節へ位置目標を送ると、想定方向へ追従する。
-- グリッパーの指が開閉し、ワークと接触する。
-- リンクの剛体、衝突形状、質量、関節ドライブに関する警告を確認する。
-- 警告があるまま試行する場合は、ログと実際の挙動を記録する。
+- The robot is recognised as an Articulation, and the expected joints and links can be retrieved
+- The end-effector position and orientation are read correctly
+- Sending position targets to the arm joints moves them in the expected direction
+- The gripper fingers open and close and make contact with the object
+- Check for warnings about link rigid bodies, collision shapes, mass and joint drives
+- If you proceed with warnings present, record the log and the actual behaviour
 
-別ファイル名へ変更するときは、各スクリプトの設定生成関数でUSDパスを変更します。別のPrim階層では `RobotConfig` のパス等も変更します。コード側の制御スケールを変えたら、#04の学習済みモデルをそのまま流用できるとは限りません。
+To use a different file name, change the USD path in each script's config-building function. For a
+different prim hierarchy, also change paths such as those in `RobotConfig`. If you change the
+control scale in the code, the #04 trained models may no longer work as-is.
 
-## ローカルUSDで確認した警告
+## Warning seen with the local USD
 
-2026-09-02の#04検証では、`/World/crx20ia_l/J6_link/rsd455/RSD455` の剛体検索エラーが出ました。同じ環境でGPU物理の到達挙動が不良だったため、#04では検証済みのCPU物理を既定にしています。
+During #04 validation on 2026-09-02, an error appeared while looking up the rigid body of
+`/World/crx20ia_l/J6_link/rsd455/RSD455`. In the same environment, reaching behaviour with GPU
+physics was poor, so #04 defaults to the validated CPU physics.
 
-この警告がGPU物理の問題の原因だと確認したわけではありません。警告を消す目的だけで `RigidBodyAPI` を追加・削除せず、リンク階層や物理的な意味を確認してから、別途比較試験を行ってください。[検証記録](../04_rl_control/docs/validation.md)に観測事実と未確定事項を分けて記載しています。
+It has not been confirmed that this warning causes the GPU physics problem. Do not add or remove
+`RigidBodyAPI` just to silence the warning; check the link hierarchy and its physical meaning
+first, and run a separate comparison. The [validation log (Japanese)](../04_rl_control/docs/validation.md)
+separates observed facts from open questions.
 
-## ワークについて
+## Objects
 
-ロボット以外のワークは各回のスクリプトが準備します。
+Objects other than the robot are prepared by each part's script.
 
-- #01・#02・#04：`UsdGeom.Cube`で赤いキューブを作成。
-- #03：Isaac Simの標準アセットを実行時に参照。アセットサーバーまたは設定済みのローカル参照先へのアクセスが必要。
+- #01, #02, #04: a red cube created with `UsdGeom.Cube`
+- #03: a standard Isaac Sim asset loaded at run time; needs access to the asset server or a configured local mirror
 
-## 配布上の注意
+## Distribution notes
 
-USD本体と参照先アセットは公開対象に含めていません。元モデル、マテリアル、テクスチャ、ロゴ等の利用条件はそれぞれ確認してください。動画や静止画の公開についても、元アセットの利用条件を別途確認する前提です。[公開前チェック](../docs/publishing.md)を参照してください。
+The USD and the assets it references are not published here. Check the terms of use for the
+original models, materials, textures, logos and so on. The same applies before publishing videos or
+images. See also the [pre-publication checklist (Japanese)](../docs/publishing.md).

@@ -1,44 +1,66 @@
-# #04 指示位置対応のPPOロボット制御
+# #04 PPO robot control with instructed goals
 
-1つのgoal-conditioned PPO方策で、赤いキューブを指定位置へ運ぶIsaac Sim実験です。対応する指示は「右20cm」「左10cm」「奥15cm」「右15cm 奥10cm」およびロボット座標系のXY座標です。
+**English** | [日本語](README.ja.md)
 
-## 結果
+A reinforcement-learning experiment in Isaac Sim that carries a red cube to wherever it is told,
+for example "right 20 cm". **A single PPO policy** (a neural network that decides the next action
+from observations) handles every stage from approach to retreat, adapting to the given goal.
+No separate model per goal is needed (this kind of policy is called goal-conditioned).
 
-| モデル | 評価条件 | 全工程＋2秒維持 |
+A goal can be given in two ways:
+
+- **A Japanese instruction** such as `右20cm` (right 20 cm), `左10cm` (left 10 cm), `奥15cm`
+  (away 15 cm) or `右15cm 奥10cm` (right 15 cm, away 10 cm). The parser accepts Japanese only:
+  `右` right, `左` left, `奥` away from the camera, `手前` towards the camera. Directions are as seen
+  from the recording camera, and the distance is 5–30 cm from the cube's initial position.
+- **XY coordinates in the robot frame** (metres): x = 0.35–1.10, y = -0.40–0.40
+
+## Results
+
+| Model | Evaluation condition | All stages + 2 s hold |
 |---|---|---:|
-| `models/ppo_multigoal_final.pt` | 最大開始難易度、全方向5〜30cm、16指示 | **224/1,024（21.88%）** |
-| `models/ppo_near_best.pt` | 旧・固定近距離条件 | **250/256（97.66%）** |
+| `models/ppo_multigoal_final.pt` (latest) | All directions 5–30 cm, 16 instructions, maximum start-pose randomisation | **224/1,024 (21.88%)** |
+| `models/ppo_near_best.pt` (earlier) | Fixed near-range position only | **250/256 (97.66%)** |
 
-最新の指示位置対応モデルは90%未達です。近距離97.66%は別条件であり、最新モデルの成功率として扱いません。詳細は[最終学習レポート](docs/training_report.md)と[結果一覧](results/README.md)にあります。
+The latest model has not reached the 90% target. The near-range 97.66% belongs to a different
+model under a much narrower condition, so do not treat it as the latest model's success rate. See
+the [final training report (Japanese)](docs/training_report.md) and the [results](results/README.md)
+for details.
 
-## 学習される動作
+## What PPO learns
 
-PPOの行動は手先XYZの増分とグリッパー指令の4次元です。観測には関節状態、手先、物体、目標との差、直前行動などを含みます。PPOが全工程で同じ方策を使い続け、工程ごとのスクリプト切替は行いません。
+The PPO action has four dimensions: end-effector XYZ motion and a gripper open/close command.
+Observations include joint states, end-effector position, cube position, the offset to the goal
+and the previous action. There is no per-stage switching between scripts; the same policy handles
+every stage.
 
-低レベル側には以下を残しています。
+The parts outside PPO (designed by hand) are:
 
-- 手先XYZから関節目標へ変換するIK
-- 手先の下向き姿勢維持
-- 関節制限と重力補償
-- 人が設計した報酬、成功条件、カリキュラム
+- IK that converts end-effector XYZ motion into joint targets
+- Keeping the end effector pointing down
+- Joint limits and gravity compensation
+- The design of rewards, success conditions and the curriculum (a schedule that starts easy and gradually gets harder)
 
-教師データ、BC、DAgger、人による途中操作は使用していません。
+No demonstration data, behaviour cloning (BC), DAgger or human intervention is used.
 
-## 準備
+## Setup
 
-1. Isaac Sim 6.0.1とCUDA対応PyTorch環境を用意します。
-2. [共通USDの説明](../assets/README.md)に従い、`assets/crx20ia_l+Robotiq_2F_85_edit+rsd455.usd`を配置します。
-3. リポジトリルートを作業ディレクトリにします。
+1. Prepare a Python environment with Isaac Sim 6.0.1 and CUDA-enabled PyTorch.
+2. Place `assets/crx20ia_l+Robotiq_2F_85_edit+rsd455.usd` by following the [shared USD guide](../assets/README.md).
+3. Use the repository root as the working directory.
 
-公開モデルは学習時のUSD SHA-256 `b84294802d13626d46c43ab8519eb620c47241a4f5b5601a704e28d7fa0cf7b9`と一致する場合だけ実行できます。異なるロボット構成では再学習が必要です。
+The published models run only if the SHA-256 hash of your USD matches the one used in training:
+`b84294802d13626d46c43ab8519eb620c47241a4f5b5601a704e28d7fa0cf7b9`.
+A different robot setup needs retraining in that environment.
 
-以下ではIsaac Simを利用できるPythonを`$PpoPython`とします。
+Below, `$PpoPython` is a Python executable that can use Isaac Sim and PyTorch. Adjust the path
+for your environment (the example is an Isaac Lab virtual environment).
 
 ```powershell
 $PpoPython = 'C:\IsaacLab\env_isaaclab\Scripts\python.exe'
 ```
 
-## 指示して動かす
+## Run with an instruction
 
 ```powershell
 & $PpoPython .\04_rl_control\run_ppo_command.py `
@@ -47,16 +69,18 @@ $PpoPython = 'C:\IsaacLab\env_isaaclab\Scripts\python.exe'
   --record .\04_rl_control\results\my_right20cm.mp4
 ```
 
-複合方向または絶対座標も指定できます。
+You can also combine two directions, or give XY coordinates:
 
 ```powershell
 & $PpoPython .\04_rl_control\run_ppo_command.py --checkpoint .\04_rl_control\models\ppo_multigoal_final.pt --instruction '左15cm 手前10cm'
 & $PpoPython .\04_rl_control\run_ppo_command.py --checkpoint .\04_rl_control\models\ppo_multigoal_final.pt --goal-xy 0.70 0.05
 ```
 
-1試行の終了コードは、全工程と2秒維持に成功すれば0、課題失敗は1、実行エラーは2です。指示は目標観測を変えるだけで、モデル重みや成功条件は変えません。
+The exit code is `0` if every stage succeeded and was held for 2 seconds, `1` if the task failed,
+and `2` on a runtime error. The instruction only changes the goal given to the policy; the model
+weights and success conditions stay the same.
 
-## 16指示で評価する
+## Evaluate on 16 instructions
 
 ```powershell
 & $PpoPython .\04_rl_control\validate_ppo.py `
@@ -66,9 +90,12 @@ $PpoPython = 'C:\IsaacLab\env_isaaclab\Scripts\python.exe'
   --verify-steps 60 --output-dir .\04_rl_control\runs\public_validation
 ```
 
-16種類を各64回、合計1,024試行で評価します。合格には全体・各seed・各指示がすべて90%以上であることを要求します。
+Each of the 16 instructions is tried 64 times, 1,024 trials in total. To pass, the overall
+success rate, each seed's rate and each instruction's rate must all be at least 90%. A seed is the
+starting value for the random number generator; using values never seen in training measures
+performance on unseen conditions.
 
-## 継続学習する
+## Continue training
 
 ```powershell
 & $PpoPython .\04_rl_control\train_ppo_until_target.py `
@@ -78,33 +105,44 @@ $PpoPython = 'C:\IsaacLab\env_isaaclab\Scripts\python.exe'
   --target-rate 0.9 --first-eval-seed 8101 --confirm-candidate
 ```
 
-RTX 5070 Ti環境の直近実測では、学習6時間と区間ごとの評価を合わせ約7時間29分でした。`runs/`は生成物でGit対象外です。上限終了は90%達成を意味しません。
+One round is 30 minutes of training plus an evaluation; it repeats for up to 12 rounds and stops
+once the target success rate is reached (with `--confirm-candidate`, a pass is re-checked on fresh seeds). To stop early, create a file named `STOP` in the output folder; it exits at the next safe point. The most recent run on an RTX 5070 Ti took about
+7 h 29 min (6 h of training plus the per-round evaluations). Finishing all rounds does not mean
+90% was reached. The output folder `runs/` is generated and not tracked by Git.
 
-PPOは試行経験を増やしながら報酬の高い行動を学ぶため、適切な条件で学習を重ねるほど成功率の向上を目指せます。ただし成功率は単調増加を保証されず、長時間学習だけで90%になるとは限りません。各区間の独立評価を見て、停滞や性能低下があればカリキュラムやハイパーパラメータを見直します。
+Because PPO learns high-reward behaviour from accumulated experience, more training under suitable
+conditions can be expected to raise the success rate. There is no guarantee that it rises
+monotonically, though, and long training alone will not necessarily reach 90%. Watch the
+independent evaluation after each round, and if progress stalls or drops, revisit the curriculum
+or hyperparameters.
 
-## 主なファイル
+## Main files
 
-| ファイル | 役割 |
+| File | Role |
 |---|---|
-| `ppo_pick_place.py` | 学習・評価のエントリーポイント |
-| `run_ppo_command.py` | 日本語指示またはXY座標で実行 |
-| `train_ppo_until_target.py` | 時間制限付き継続学習と独立評価 |
-| `validate_ppo.py` | 複数seedの合格判定 |
-| `summarize_ppo_stages.py` | 工程別・指示別集計 |
-| `compare_ppo_evaluations.py` | 同条件評価の比較 |
-| `ppo/` | PPO、環境、IK、目標、記録処理 |
-| `tests/` | シミュレータ不要の単体テスト |
+| `ppo_pick_place.py` | Entry point for training and evaluation |
+| `run_ppo_command.py` | Run once with a Japanese instruction or XY coordinates |
+| `train_ppo_until_target.py` | Time-limited continued training with independent evaluation |
+| `validate_ppo.py` | Pass/fail check across several seeds |
+| `summarize_ppo_stages.py` | Per-stage and per-instruction summaries |
+| `compare_ppo_evaluations.py` | Compare evaluations run under the same conditions |
+| `ppo/` | PPO, environment, IK, goals, recording |
+| `tests/` | Unit tests that need no simulator |
 
-## テスト
+Technical details are in `docs/` (Japanese): [design](docs/ppo_multigoal.md), [final training report](docs/training_report.md), [validation log](docs/validation.md).
+
+## Tests
 
 ```powershell
 python -m unittest discover -s .\04_rl_control\tests -v
 ```
 
-## 制約
+## Limitations
 
-- 全方向5〜30cmでは21.88%で、実用段階ではありません。
-- 30cmの各指示は最終評価でほぼ成功していません。
-- 把持判定の一部は接触力ではなく位置と指関節角の代理条件です。
-- シミュレーションの成功は実機の安全性・再現性を保証しません。
-- PyTorchチェックポイントは信頼できる配布元のものだけを読み込んでください。
+- The success rate over all directions at 5–30 cm is 21.88%; this is not ready for practical use.
+- 30 cm instructions almost never succeeded in the final evaluation.
+- Part of the "is it grasped?" check is inferred from position and finger joint angle rather than contact force.
+- Success in simulation does not guarantee safety or reproducibility on a real robot.
+- Only load PyTorch checkpoints from sources you trust.
+
+[Previous: #03](../03_multi_picking/README.md) | [Back to the series](../README.md)
